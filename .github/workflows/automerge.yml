@@ -1,0 +1,45 @@
+name: weblate automerge
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: SHA kepala PR yang dinilai.
+        type: string
+        required: true
+      penulis:
+        description: Login akun bot Weblate pembuat PR.
+        type: string
+        default: undagi-punch-bot
+      perintah:
+        description: Isi komentar merge.
+        type: string
+        default: /ocabot merge patch
+      dry_run:
+        description: Bila true hanya melaporkan keputusan.
+        type: boolean
+        default: false
+    secrets:
+      token:
+        description: Token akun bot yang menulis komentar.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weblate-automerge-${{ github.repository }}-${{ inputs.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nilai PR terjemahan
+        uses: undagi-ai-code/weblate-automerge@master
+        with:
+          head_sha: ${{ inputs.head_sha }}
+          token: ${{ secrets.token }}
+          penulis: ${{ inputs.penulis }}
+          perintah: ${{ inputs.perintah }}
+          dry_run: ${{ inputs.dry_run }}

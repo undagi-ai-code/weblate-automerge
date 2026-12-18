@@ -1,0 +1,40 @@
+name: Weblate automerge
+description: Beri komentar merge pada PR terjemahan Weblate yang memenuhi seluruh syarat.
+inputs:
+  head_sha:
+    description: SHA kepala PR yang dinilai.
+    required: true
+  token:
+    description: Token akun bot yang menulis komentar.
+    required: true
+  penulis:
+    description: Login akun bot Weblate pembuat PR.
+    required: false
+    default: undagi-punch-bot
+  perintah:
+    description: Isi komentar merge.
+    required: false
+    default: /ocabot merge patch
+  dry_run:
+    description: Bila true hanya melaporkan keputusan.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Pasang Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Pasang polib terkunci hash
+      shell: bash
+      run: python -m pip install --require-hashes -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - name: Nilai PR dan beri komentar
+      shell: bash
+      env:
+        AUTOMERGE_HEAD_SHA: ${{ inputs.head_sha }}
+        AUTOMERGE_TOKEN: ${{ inputs.token }}
+        AUTOMERGE_PENULIS: ${{ inputs.penulis }}
+        AUTOMERGE_PERINTAH: ${{ inputs.perintah }}
+        AUTOMERGE_DRY_RUN: ${{ inputs.dry_run }}
+      run: PYTHONPATH="$GITHUB_ACTION_PATH" python -m weblate_automerge
