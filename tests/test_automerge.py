@@ -14,6 +14,7 @@ from tests.fakes import (
     TOKEN,
     FakeGitHub,
     check,
+    comment,
     env_for,
     make_pr,
 )
@@ -188,7 +189,9 @@ def held_cases():
         ),
         (
             "komentar ocabot",
-            lambda gh: setattr(gh, "comments", [{"body": "tolong /ocabot merge major"}]),
+            lambda gh: setattr(
+                gh, "comments", [comment("tolong /ocabot merge major", "rekan", "MEMBER")]
+            ),
             6,
         ),
         (

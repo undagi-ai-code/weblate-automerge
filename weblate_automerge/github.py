@@ -179,7 +179,7 @@ class GitHubClient:
 
 
 class PullSource:
-    """Sumber data satu PR yang dibaca lewat API dan di-cache per instans."""
+    """Sumber data satu PR; hanya merge base yang di-cache, komentar selalu dibaca segar."""
 
     def __init__(self, client: GitHubClient, repo: str, pr: dict[str, Any]):
         """Siapkan sumber.
@@ -211,12 +211,18 @@ class PullSource:
         return self._client.paginate(path, key="statuses")
 
     def comments(self) -> list[dict[str, Any]]:
-        """Seluruh komentar PR berurutan waktu, dengan ``body`` dan ``user.login``."""
+        """Seluruh komentar PR berurutan waktu, dibaca ulang dari API setiap dipanggil.
+
+        Returns:
+            Kamus berisi ``body``, ``user.login``, dan ``author_association`` (kosong
+            bila tak ada).
+        """
         items = self._client.paginate(f"/repos/{self._repo}/issues/{self._pr['number']}/comments")
         return [
             {
                 "body": item.get("body") or "",
                 "user": {"login": (item.get("user") or {}).get("login")},
+                "author_association": item.get("author_association") or "",
             }
             for item in items
         ]

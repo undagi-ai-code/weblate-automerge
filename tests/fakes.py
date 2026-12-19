@@ -41,9 +41,9 @@ def make_pr(**over: Any) -> dict[str, Any]:
     return pr
 
 
-def comment(body: str, login: str = BOT) -> dict[str, Any]:
-    """Bangun satu komentar PR dengan penulisnya."""
-    return {"body": body, "user": {"login": login}}
+def comment(body: str, login: str = BOT, association: str = "NONE") -> dict[str, Any]:
+    """Bangun satu komentar PR dengan penulis dan ``author_association``-nya."""
+    return {"body": body, "user": {"login": login}, "author_association": association}
 
 
 def own_command(head: str = HEAD) -> dict[str, Any]:
@@ -51,9 +51,9 @@ def own_command(head: str = HEAD) -> dict[str, Any]:
     return comment(f"{COMMAND}\n<!-- weblate-automerge head={head} -->")
 
 
-def ocabot_reply(text: str, login: str = OCABOT) -> dict[str, Any]:
-    """Balasan ocabot dengan teks tertentu."""
-    return comment(text, login)
+def ocabot_reply(text: str, login: str = OCABOT, mention: str = BOT) -> dict[str, Any]:
+    """Balasan ocabot dengan teks tertentu, diawali sebutan ``@mention``."""
+    return comment(f"@{mention} {text}", login, "MEMBER")
 
 
 def check(
@@ -78,6 +78,8 @@ class FakeGitHub:
         self.checks = [check("tests"), check("pre-commit"), check("codecov/patch", app="codecov")]
         self.statuses: list[dict[str, Any]] = []
         self.comments: list[dict[str, Any]] = []
+        self.later_comments: list[dict[str, Any]] | None = None
+        self.comment_reads = 0
         self.contents: dict[tuple[str, str], str] = {
             (PATH, MERGE_BASE): PO_BASE,
             (PATH, HEAD): PO_HEAD,
@@ -140,7 +142,10 @@ class FakeGitHub:
         if path == f"{root}/commits/{HEAD}/status":
             return 200, json.dumps({"statuses": self._slice(self.statuses, query)}).encode()
         if path == f"{root}/issues/7/comments":
-            return 200, self._page(self.comments, query)
+            if method == "GET" and query["page"][0] == "1":
+                self.comment_reads += 1
+            later = self.later_comments is not None and self.comment_reads > 1
+            return 200, self._page(self.later_comments if later else self.comments, query)
         if path == f"{root}/compare/{BASE_SHA}...{HEAD}":
             return 200, json.dumps({"merge_base_commit": {"sha": MERGE_BASE}}).encode()
         if path.startswith(f"{root}/contents/"):

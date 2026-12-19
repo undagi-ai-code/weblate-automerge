@@ -19,7 +19,7 @@ from weblate_automerge.notify import (
     send_telegram,
     token_days_left,
 )
-from weblate_automerge.policy import command_comment, evaluate
+from weblate_automerge.policy import check_comments, command_comment, evaluate
 from weblate_automerge.translations import PoParseError
 
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -190,7 +190,7 @@ def _notify(
     """
     number = pr["number"]
     head = pr["head"]["sha"]
-    if already_notified(source.comments(), code, head):
+    if already_notified(source.comments(), code, head, config.penulis):
         _report(f"PR #{number}: sebab {code} sudah diberitahukan untuk kepala ini", env)
         return
     if config.dry_run:
@@ -300,6 +300,9 @@ def _assess(
 ) -> int:
     """Nilai PR yang sudah ditemukan lalu berkomentar atau menahan.
 
+    Tepat sebelum menulis perintah, kepala PR dan komentar dibaca ulang dari API dan
+    syarat 6 dinilai lagi; perintah yang muncul di sela itu menahan run ini.
+
     Args:
         client: Klien API.
         source: Sumber data PR.
@@ -322,6 +325,12 @@ def _assess(
     latest = client.get_json(f"/repos/{config.repo}/pulls/{number}")
     if latest["head"]["sha"] != head or latest.get("state") != "open":
         _report(f"Ditahan PR #{number}: kepala PR berubah sebelum berkomentar", env, config.secrets)
+        return 0
+    recheck = check_comments(source.comments(), head, config.ocabot, config.penulis)
+    if not recheck.merge:
+        _report(f"Ditahan PR #{number}: {'; '.join(recheck.reasons)}", env, config.secrets)
+        if recheck.notify:
+            _notify(client, source, config, transport, env, pr, recheck.notify)
         return 0
     if config.dry_run:
         _report(f"Dry run PR #{number}: semua syarat lolos, komentar tidak ditulis", env)

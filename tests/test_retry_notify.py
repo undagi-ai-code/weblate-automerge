@@ -24,7 +24,7 @@ from weblate_automerge.github import ApiError
 
 OLD = "d" * 40
 FAIL_TEXTS = [
-    "Hi @x, your merge command was aborted due to failed check(s)",
+    "Hi, your merge command was aborted due to failed check(s)",
     "The merge process could not start, because a pull request is already merging.",
     "The merge process could not be finalized, because of a race.",
 ]
@@ -106,7 +106,7 @@ def test_failure_text_from_other_account_is_ignored():
 def test_human_command_without_marker_holds_without_message():
     """Perintah manusia tanpa penanda tetap menahan dan tidak diberitahukan."""
     gh = FakeGitHub()
-    gh.comments = [comment("/ocabot merge major", "manusia"), ocabot_reply(FAIL_TEXTS[0])]
+    gh.comments = [comment("/ocabot merge major", "manusia", "MEMBER"), ocabot_reply(FAIL_TEXTS[0])]
     assert run(gh) == 0
     assert gh.commands == [] and gh.telegram == [] and gh.notifications == []
 
@@ -152,7 +152,7 @@ def test_same_reason_same_head_is_not_notified_twice():
     gh = FakeGitHub()
     gh.checks = [check("tests", conclusion="failure")]
     assert run(gh) == 0
-    gh.comments.append(comment(gh.notifications[0], "bot"))
+    gh.comments.append(comment(gh.notifications[0]))
     assert run(gh) == 0
     assert len(gh.telegram) == 1 and len(gh.notifications) == 1
 

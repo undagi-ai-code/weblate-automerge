@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Diperbaiki
+
+- Komentar orang luar diabaikan: perintah bertanda dan penanda `notif=` hanya dari `penulis`, perintah manusia hanya dari OWNER/MEMBER/COLLABORATOR, balasan gagal ocabot hanya bila menyebut `@penulis`.
+- Komentar dibaca ulang dari API dan syarat 6 dinilai ulang tepat sebelum perintah merge ditulis.
+
 ### Ditambahkan
 
 - Coba ulang merge satu kali bila ocabot membatalkan, dengan penanda tersembunyi pada komentar perintah.

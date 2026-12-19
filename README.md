@@ -18,13 +18,17 @@ Satu syarat gagal berarti PR ditahan (bukan galat). Alasannya ditulis ke log dan
 4. Semua berkas berstatus `added`/`modified` dan cocok `<modul>/i18n/<bahasa>.po`. Nol berkas ditahan.
 5. Check-run `github-actions`: minimal satu, semuanya selesai dengan `success`, `skipped`, atau
    `neutral`. Check aplikasi lain dan commit status yang gagal menahan; yang tertunda diabaikan.
-6. Belum ada perintah merge yang menahan PR (lihat "Coba ulang merge" di bawah).
+6. Belum ada perintah merge yang menahan PR (lihat "Coba ulang merge" di bawah). Hanya komentar
+   dari yang berhak dihitung (lihat "Siapa yang dihitung").
 7. Ada terjemahan baru atau berubah: minimal satu entri aktif, bukan `fuzzy`, yang `msgstr`-nya terisi
    dan berbeda dari merge base. Header, lipatan baris, komentar, entri usang, `fuzzy`, dan terjemahan
    yang dikosongkan tidak dihitung; string kosong lain tidak menahan PR.
 
-Tepat sebelum berkomentar, PR dibaca ulang; bila kepalanya bukan lagi `head_sha` atau PR tidak
-terbuka lagi, PR ditahan.
+Tepat sebelum berkomentar, PR dan seluruh komentarnya dibaca ulang dari API (tanpa cache) dan syarat 6
+dinilai lagi; bila kepalanya bukan lagi `head_sha`, PR tidak terbuka lagi, atau muncul perintah di sela
+itu, PR ditahan tanpa perintah. Bila pembacaan ulang gagal, run berakhir dengan exit 1 tanpa perintah.
+Sisa jendela antara pembacaan ulang itu dan penulisan komentar (sekejap) tetap ada, jadi dua run
+bersamaan untuk PR yang sama masih bisa, sangat jarang, menulis perintah dua kali.
 
 ## Pemasangan
 
@@ -86,6 +90,19 @@ perintah manusia (yang tetap menahan PR).
 - Perintah untuk kepala PR lama tidak menahan bila sudah ada balasan gagal setelahnya; commit baru
   membuat PR dinilai dari awal.
 - `you are not allowed to merge` langsung diberitahukan tanpa coba ulang.
+
+## Siapa yang dihitung
+
+Repo modul publik, jadi komentar orang luar diabaikan sepenuhnya (login dan `@nama` dibandingkan tanpa
+membedakan huruf besar-kecil):
+
+- Perintah bertanda `weblate-automerge head=<sha>` dan penanda `notif=` hanya sah bila penulisnya
+  `penulis`.
+- `/ocabot merge` lain menahan PR hanya bila `author_association` penulisnya `OWNER`, `MEMBER`, atau
+  `COLLABORATOR`, atau penulisnya `penulis`. Dari penulis lain, termasuk yang membawa penanda: diabaikan.
+- Balasan gagal ocabot dihitung hanya bila penulisnya `ocabot` dan isinya menyebut `@<penulis>` sebagai
+  nama utuh (`@undagi-punch-bot-x` tidak cocok).
+- Field `user` atau `author_association` yang kosong dianggap orang luar.
 
 ## Pemberitahuan
 

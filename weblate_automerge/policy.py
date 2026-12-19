@@ -22,6 +22,7 @@ RETRYABLE_REPLIES = (
 )
 PERMISSION_REPLY = "you are not allowed to merge"
 ACTIONS_APP = "github-actions"
+TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 
 class Source(Protocol):
@@ -37,7 +38,10 @@ class Source(Protocol):
         """Commit status terbaru per konteks pada kepala PR."""
 
     def comments(self) -> list[dict[str, Any]]:
-        """Komentar PR berurutan waktu: kamus dengan ``body`` dan ``user.login``."""
+        """Komentar PR berurutan waktu, dibaca segar dari API pada setiap panggilan.
+
+        Setiap kamus memuat ``body``, ``user.login``, dan ``author_association``.
+        """
 
     def po_text(self, path: str, base: bool) -> str | None:
         """Isi ``.po`` di merge base (``base=True``) atau kepala; ``None`` bila tak ada."""
@@ -157,47 +161,75 @@ def check_ci(check_runs: list[dict[str, Any]], statuses: list[dict[str, Any]]) -
     return Decision(True)
 
 
-def _classify_comment(comment: dict[str, Any], ocabot: str) -> tuple[str, str]:
-    """Golongkan satu komentar PR untuk syarat 6.
+def _mentions(body: str, login: str) -> bool:
+    """Cek apakah teks menyebut ``@login`` sebagai nama utuh, tanpa beda huruf besar-kecil.
 
     Args:
-        comment: Kamus komentar (``body``, ``user.login``).
+        body: Isi komentar.
+        login: Login yang dicari.
+
+    Returns:
+        ``True`` bila ``@login`` muncul dan tidak diikuti atau didahului karakter nama
+        (``@login-x`` tidak cocok).
+    """
+    pattern = rf"(?<![A-Za-z0-9_-])@{re.escape(login)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, body, re.IGNORECASE) is not None
+
+
+def _classify_comment(comment: dict[str, Any], ocabot: str, penulis: str) -> tuple[str, str]:
+    """Golongkan satu komentar PR untuk syarat 6, mengabaikan penulis yang tak berhak.
+
+    Args:
+        comment: Kamus komentar (``body``, ``user.login``, ``author_association``).
         ocabot: Login akun yang dipakai ocabot menulis balasan.
+        penulis: Login akun bot yang diizinkan menulis perintah bertanda.
 
     Returns:
         Pasangan ``(jenis, rincian)``. Jenis: ``retry`` atau ``izin`` (balasan gagal
-        ocabot), ``own`` (perintah bertanda; rincian = SHA kepala), ``human``
-        (perintah tanpa penanda), atau ``other``. Isi komentar hanya dibaca sebagai data.
+        ocabot yang menyebut ``@penulis``), ``own`` (perintah bertanda dari ``penulis``;
+        rincian = SHA kepala), ``human`` (perintah tanpa penanda dari ``penulis`` atau
+        dari OWNER/MEMBER/COLLABORATOR), atau ``other`` (termasuk semua komentar orang
+        luar atau yang ``user``/``author_association``-nya kosong). Isi komentar hanya
+        dibaca sebagai data.
     """
     body = comment.get("body") or ""
-    login = (comment.get("user") or {}).get("login") or ""
+    login = ((comment.get("user") or {}).get("login") or "").casefold()
+    association = (comment.get("author_association") or "").upper()
     lowered = body.lower()
-    if login.casefold() == ocabot.casefold():
+    if login and login == ocabot.casefold() and _mentions(body, penulis):
         if PERMISSION_REPLY in lowered:
             return "izin", ""
         if any(text in lowered for text in RETRYABLE_REPLIES):
             return "retry", ""
-    if OCABOT_MARKER in body:
+    if OCABOT_MARKER not in body or not login:
+        return "other", ""
+    if login == penulis.casefold():
         match = COMMAND_MARKER.search(body)
         return ("own", match.group(1)) if match else ("human", "")
+    if association in TRUSTED_ASSOCIATIONS:
+        return "human", ""
     return "other", ""
 
 
-def check_comments(comments: list[dict[str, Any]], head_sha: str, ocabot: str) -> Decision:
+def check_comments(
+    comments: list[dict[str, Any]], head_sha: str, ocabot: str, penulis: str
+) -> Decision:
     """Nilai syarat 6: perintah merge belum ada, atau satu kali coba ulang masih boleh.
 
     Args:
-        comments: Komentar PR berurutan waktu (``body``, ``user.login``).
+        comments: Komentar PR berurutan waktu (``body``, ``user.login``,
+            ``author_association``).
         head_sha: SHA kepala PR yang dinilai.
         ocabot: Login akun yang dipakai ocabot menulis balasan.
+        penulis: Login akun bot yang diizinkan; komentar orang luar diabaikan.
 
     Returns:
         ``Decision`` lolos bila belum ada perintah untuk kepala ini, atau baru satu
         perintah yang sudah dibalas gagal oleh ocabot (coba ulang). Ditahan bila ada
-        perintah manusia, perintah yang belum dibalas, atau dua perintah sudah gagal
-        (``merge-gagal``); penolakan izin ditahan dengan ``izin-ditolak``.
+        perintah manusia tepercaya, perintah yang belum dibalas, atau dua perintah sudah
+        gagal (``merge-gagal``); penolakan izin ditahan dengan ``izin-ditolak``.
     """
-    events = [_classify_comment(comment, ocabot) for comment in comments]
+    events = [_classify_comment(comment, ocabot, penulis) for comment in comments]
     if any(kind == "human" for kind, _ in events):
         return _hold("syarat 6: PR sudah punya komentar /ocabot merge dari manusia")
     failures = [
@@ -270,7 +302,7 @@ def evaluate(
     decision = check_ci(source.check_runs(), source.statuses())
     if not decision.merge:
         return decision
-    decision = check_comments(source.comments(), pr["head"]["sha"], ocabot)
+    decision = check_comments(source.comments(), pr["head"]["sha"], ocabot, penulis)
     if not decision.merge:
         return decision
     return check_translations(source, files)

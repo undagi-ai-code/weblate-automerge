@@ -51,21 +51,26 @@ def notification_comment(code: str, head_sha: str) -> str:
     )
 
 
-def already_notified(comments: list[dict], code: str, head_sha: str) -> bool:
+def already_notified(comments: list[dict], code: str, head_sha: str, penulis: str) -> bool:
     """Cek apakah sebab ini sudah diberitahukan untuk kepala PR yang sama.
 
     Args:
-        comments: Komentar PR (kamus dengan ``body``).
+        comments: Komentar PR (kamus dengan ``body`` dan ``user.login``).
         code: Kode sebab.
         head_sha: SHA kepala PR.
+        penulis: Login akun bot; penanda dari penulis lain diabaikan.
 
     Returns:
-        ``True`` bila ada komentar berpenanda ``notif=<code> head=<sha>``.
+        ``True`` bila ada komentar milik ``penulis`` berpenanda ``notif=<code> head=<sha>``.
     """
     pattern = re.compile(
         rf"<!--\s*weblate-automerge notif={re.escape(code)} head={re.escape(head_sha)}\s*-->"
     )
-    return any(pattern.search(comment.get("body") or "") for comment in comments)
+    return any(
+        ((comment.get("user") or {}).get("login") or "").casefold() == penulis.casefold()
+        and pattern.search(comment.get("body") or "")
+        for comment in comments
+    )
 
 
 def pr_message(repo: str, number: int, url: str, code: str) -> str:
