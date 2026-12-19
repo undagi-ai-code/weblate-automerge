@@ -2,8 +2,13 @@ name: Weblate automerge
 description: Beri komentar merge pada PR terjemahan Weblate yang memenuhi seluruh syarat.
 inputs:
   head_sha:
-    description: SHA kepala PR yang dinilai.
-    required: true
+    description: SHA kepala PR yang dinilai. Isi tepat satu dari head_sha atau pr_number.
+    required: false
+    default: ''
+  pr_number:
+    description: Nomor PR yang dinilai. Isi tepat satu dari head_sha atau pr_number.
+    required: false
+    default: ''
   token:
     description: Token akun bot yang menulis komentar.
     required: true
@@ -15,6 +20,18 @@ inputs:
     description: Isi komentar merge.
     required: false
     default: /ocabot merge patch
+  ocabot:
+    description: Login akun yang dipakai ocabot menulis balasan.
+    required: false
+    default: andhit-r
+  telegram_token:
+    description: Token bot Telegram untuk pemberitahuan; kosong menonaktifkan Telegram.
+    required: false
+    default: ''
+  telegram_chat_id:
+    description: Id obrolan Telegram tujuan pemberitahuan.
+    required: false
+    default: ''
   dry_run:
     description: Bila true hanya melaporkan keputusan.
     required: false
@@ -33,6 +50,10 @@ runs:
       shell: bash
       env:
         AUTOMERGE_HEAD_SHA: ${{ inputs.head_sha }}
+        AUTOMERGE_PR_NUMBER: ${{ inputs.pr_number }}
+        AUTOMERGE_OCABOT: ${{ inputs.ocabot }}
+        AUTOMERGE_TELEGRAM_TOKEN: ${{ inputs.telegram_token }}
+        AUTOMERGE_TELEGRAM_CHAT_ID: ${{ inputs.telegram_chat_id }}
         AUTOMERGE_TOKEN: ${{ inputs.token }}
         AUTOMERGE_PENULIS: ${{ inputs.penulis }}
         AUTOMERGE_PERINTAH: ${{ inputs.perintah }}

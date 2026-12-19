@@ -12,7 +12,10 @@ from typing import Any
 PER_PAGE = 100
 TIMEOUT_SECONDS = 30
 
-Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, bytes]]
+Transport = Callable[
+    [str, str, dict[str, str], bytes | None], tuple[int, bytes] | tuple[int, bytes, dict[str, str]]
+]
+EXPIRY_HEADER = "github-authentication-token-expiration"
 
 
 class ApiError(Exception):
@@ -21,7 +24,7 @@ class ApiError(Exception):
 
 def urllib_transport(
     method: str, url: str, headers: dict[str, str], body: bytes | None
-) -> tuple[int, bytes]:
+) -> tuple[int, bytes, dict[str, str]]:
     """Kirim satu permintaan HTTP lewat ``urllib``.
 
     Args:
@@ -31,8 +34,8 @@ def urllib_transport(
         body: Isi permintaan atau ``None``.
 
     Returns:
-        Pasangan kode status dan isi respons. Status galat HTTP dikembalikan,
-        bukan dilempar.
+        Tiga serangkai: kode status, isi respons, dan header respons dengan
+        nama huruf kecil. Status galat HTTP dikembalikan, bukan dilempar.
 
     Raises:
         ApiError: Bila koneksi gagal.
@@ -40,11 +43,23 @@ def urllib_transport(
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.status, response.read()
+            return response.status, response.read(), _lower_headers(response.headers.items())
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        return exc.code, exc.read(), _lower_headers(exc.headers.items())
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ApiError(f"{method} {url}: koneksi gagal ({type(exc).__name__})") from exc
+
+
+def _lower_headers(items: Any) -> dict[str, str]:
+    """Ubah pasangan header menjadi kamus bernama huruf kecil.
+
+    Args:
+        items: Iterabel pasangan ``(nama, nilai)``.
+
+    Returns:
+        Kamus header dengan nama huruf kecil.
+    """
+    return {str(name).lower(): str(value) for name, value in items}
 
 
 class GitHubClient:
@@ -52,6 +67,8 @@ class GitHubClient:
 
     Attributes:
         api_url: URL dasar API tanpa garis miring akhir.
+        token_expiration: Nilai header masa berlaku token dari respons terakhir yang
+            memuatnya; ``None`` bila belum pernah terlihat.
     """
 
     def __init__(self, token: str, api_url: str, transport: Transport = urllib_transport):
@@ -65,6 +82,7 @@ class GitHubClient:
         self.api_url = api_url.rstrip("/")
         self._token = token
         self._transport = transport
+        self.token_expiration: str | None = None
 
     def request(
         self,
@@ -82,7 +100,8 @@ class GitHubClient:
             accept: Nilai header ``Accept``.
 
         Returns:
-            Pasangan kode status dan isi respons.
+            Pasangan kode status dan isi respons. Header masa berlaku token,
+            bila ada, disimpan di ``token_expiration``.
         """
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -94,7 +113,12 @@ class GitHubClient:
         if payload is not None:
             body = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        return self._transport(method, self.api_url + path, headers, body)
+        result = self._transport(method, self.api_url + path, headers, body)
+        if len(result) == 3:
+            expiry = result[2].get(EXPIRY_HEADER)
+            if expiry:
+                self.token_expiration = expiry
+        return result[0], result[1]
 
     def get_json(self, path: str) -> Any:
         """Ambil JSON dari path; status selain 2xx menjadi galat.
@@ -186,10 +210,16 @@ class PullSource:
         path = f"/repos/{self._repo}/commits/{self._head_sha}/status"
         return self._client.paginate(path, key="statuses")
 
-    def comments(self) -> list[str]:
-        """Isi seluruh komentar PR."""
+    def comments(self) -> list[dict[str, Any]]:
+        """Seluruh komentar PR berurutan waktu, dengan ``body`` dan ``user.login``."""
         items = self._client.paginate(f"/repos/{self._repo}/issues/{self._pr['number']}/comments")
-        return [item.get("body") or "" for item in items]
+        return [
+            {
+                "body": item.get("body") or "",
+                "user": {"login": (item.get("user") or {}).get("login")},
+            }
+            for item in items
+        ]
 
     def merge_base(self) -> str:
         """SHA merge base antara dasar dan kepala PR.

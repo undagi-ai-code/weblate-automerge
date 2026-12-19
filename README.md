@@ -18,7 +18,7 @@ Satu syarat gagal berarti PR ditahan (bukan galat). Alasannya ditulis ke log dan
 4. Semua berkas berstatus `added`/`modified` dan cocok `<modul>/i18n/<bahasa>.po`. Nol berkas ditahan.
 5. Check-run `github-actions`: minimal satu, semuanya selesai dengan `success`, `skipped`, atau
    `neutral`. Check aplikasi lain dan commit status yang gagal menahan; yang tertunda diabaikan.
-6. PR belum punya komentar yang memuat `/ocabot merge`, dari siapa pun. Tidak ada percobaan ulang.
+6. Belum ada perintah merge yang menahan PR (lihat "Coba ulang merge" di bawah).
 7. Ada terjemahan baru atau berubah: minimal satu entri aktif, bukan `fuzzy`, yang `msgstr`-nya terisi
    dan berbeda dari merge base. Header, lipatan baris, komentar, entri usang, `fuzzy`, dan terjemahan
    yang dikosongkan tidak dihitung; string kosong lain tidak menahan PR.
@@ -30,7 +30,13 @@ terbuka lagi, PR ditahan.
 
 Simpan berkas ini di repo modul sebagai `.github/workflows/weblate-automerge.yml`, lalu buat secret
 `WEBLATE_AUTOMERGE_TOKEN` (token akun bot yang boleh berkomentar di PR). Secret diteruskan eksplisit
-karena `secrets: inherit` tidak berlaku lintas organisasi.
+karena `secrets: inherit` tidak berlaku lintas organisasi. Pemberitahuan Telegram memakai secret
+organisasi `TELEGRAM_CODE_BOT_TOKEN` dan `TELEGRAM_CHAT_ID`; keduanya opsional. Berkas pemanggil lama
+(hanya `workflow_run` dan `token`) tetap berfungsi, tanpa coba ulang dan tanpa pemberitahuan.
+
+Pemicu `issue_comment` membuat balasan ocabot langsung dinilai ulang. Karena repo modul publik dan
+siapa pun bisa berkomentar, penyaringan dilakukan di `if:` job (PR terbuka buatan `undagi-punch-bot`,
+komentar oleh akun ocabot) sebelum secret dipakai.
 
 ```yaml
 name: weblate automerge
@@ -40,30 +46,74 @@ on:
     workflows: [tests, pre-commit, docstring gate]
     types: [completed]
     branches: ['weblate-*']
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
 
 jobs:
   automerge:
+    if: >-
+      github.event_name == 'workflow_run' || (
+      github.event.issue.pull_request != null
+      && github.event.issue.state == 'open'
+      && github.event.issue.user.login == 'undagi-punch-bot'
+      && github.event.comment.user.login == 'andhit-r')
     uses: undagi-ai-code/weblate-automerge/.github/workflows/automerge.yml@master
     with:
       head_sha: ${{ github.event.workflow_run.head_sha }}
+      pr_number: ${{ github.event.issue.number }}
     secrets:
       token: ${{ secrets.WEBLATE_AUTOMERGE_TOKEN }}
+      telegram_token: ${{ secrets.TELEGRAM_CODE_BOT_TOKEN }}
+      telegram_chat_id: ${{ secrets.TELEGRAM_CHAT_ID }}
 ```
 
 Nama pada `workflows:` harus sama dengan nama workflow CI repo modul.
+
+## Coba ulang merge
+
+Perintah ditulis sebagai `/ocabot merge patch` di baris pertama, diikuti komentar HTML tersembunyi
+`weblate-automerge head=<sha>` di baris terpisah. Penanda itu yang membedakan perintah alat ini dari
+perintah manusia (yang tetap menahan PR).
+
+- Balasan gagal ocabot dikenali dari penulis (`ocabot`) dan salah satu teks `your merge command was
+  aborted`, `The merge process could not start`, atau `The merge process could not be finalized`.
+- Untuk kepala PR yang sama: perintah tanpa balasan gagal = sedang diproses, ditahan. Satu perintah dan
+  satu balasan gagal = perintah kedua ditulis (melewati seluruh syarat 1 sampai 7). Dua perintah gagal =
+  berhenti dan diberitahukan.
+- Perintah untuk kepala PR lama tidak menahan bila sudah ada balasan gagal setelahnya; commit baru
+  membuat PR dinilai dari awal.
+- `you are not allowed to merge` langsung diberitahukan tanpa coba ulang.
+
+## Pemberitahuan
+
+Satu pesan Telegram teks polos (repo, nomor dan tautan PR, sebab) lalu satu komentar PR, untuk: CI
+merah, merge gagal setelah coba ulang, ocabot menolak izin, berkas di luar allow-list, dan galat skrip
+bila PR sudah diketahui. Tidak diberitahukan karena normal: CI belum selesai, merge sedang diproses,
+tidak ada terjemahan baru, draft, fork, penulis lain.
+
+- Sekali per sebab per kepala PR. Penandanya komentar PR berisi `weblate-automerge notif=<kode> head=<sha>`.
+- Telegram gagal atau secret kosong hanya menjadi peringatan di log; komentar tetap ditulis dan exit
+  code tidak berubah.
+- Isi komentar tidak pernah disalin ke Telegram; token GitHub dan Telegram disensor di semua keluaran.
+- Bersamaan dengan penulisan perintah merge, header `github-authentication-token-expiration` dibaca;
+  bila sisa masa berlaku token kurang dari 30 hari, peringatan Telegram dikirim. Header tak ada = dilewati.
 
 ## Input dan secret
 
 | Nama | Wajib | Bawaan | Arti |
 |---|---|---|---|
-| `head_sha` | ya | - | SHA kepala PR, dari `github.event.workflow_run.head_sha` |
+| `head_sha` | salah satu | kosong | SHA kepala PR, dari `github.event.workflow_run.head_sha` |
+| `pr_number` | salah satu | kosong | Nomor PR, dari `github.event.issue.number`. Tepat satu dari `head_sha` atau `pr_number` |
+| `ocabot` | tidak | `andhit-r` | Login akun yang dipakai ocabot menulis balasan |
 | `penulis` | tidak | `undagi-punch-bot` | Login akun bot pembuat PR |
 | `perintah` | tidak | `/ocabot merge patch` | Isi komentar |
 | `dry_run` | tidak | `false` | `true` hanya melaporkan, tanpa komentar |
 | secret `token` | ya | - | Token yang menulis komentar |
+| secret `telegram_token` | tidak | - | Token bot Telegram; kosong menonaktifkan Telegram |
+| secret `telegram_chat_id` | tidak | - | Id obrolan Telegram tujuan |
 
 ## Arti keluaran
 
@@ -72,7 +122,7 @@ Nama pada `workflows:` harus sama dengan nama workflow CI repo modul.
 | `PR #N: komentar ... ditulis` | 0 | Semua syarat lolos, komentar ditulis |
 | `Dry run PR #N: ...` | 0 | Semua syarat lolos, tidak berkomentar |
 | `Ditahan ...: syarat K: ...` | 0 | Syarat nomor K tidak terpenuhi; bukan galat |
-| `Galat: ...` | 1 | API gagal, `.po` tak terurai, atau konfigurasi salah; tanpa komentar |
+| `Galat: ...` | 1 | API gagal, `.po` tak terurai, atau konfigurasi salah; tanpa perintah merge (pemberitahuan galat dikirim bila PR sudah diketahui) |
 
 ## Keamanan
 

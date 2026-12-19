@@ -15,6 +15,11 @@ MERGE_BASE = "c" * 40
 BOT = "undagi-punch-bot"
 TOKEN = "ghp_SECRETTOKEN123"
 COMMAND = "/ocabot merge patch"
+POSTED = f"{COMMAND}\n<!-- weblate-automerge head={HEAD} -->"
+OCABOT = "andhit-r"
+TG_TOKEN = "123456:TELEGRAM-SECRET"
+TG_CHAT = "-100777"
+TELEGRAM_URL = "https://api.telegram.org/"
 
 PO_HEADER = 'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\n'
 PO_BASE = PO_HEADER + 'msgid "Hello"\nmsgstr ""\n'
@@ -34,6 +39,21 @@ def make_pr(**over: Any) -> dict[str, Any]:
     }
     pr.update(over)
     return pr
+
+
+def comment(body: str, login: str = BOT) -> dict[str, Any]:
+    """Bangun satu komentar PR dengan penulisnya."""
+    return {"body": body, "user": {"login": login}}
+
+
+def own_command(head: str = HEAD) -> dict[str, Any]:
+    """Komentar perintah buatan alat ini untuk kepala tertentu."""
+    return comment(f"{COMMAND}\n<!-- weblate-automerge head={head} -->")
+
+
+def ocabot_reply(text: str, login: str = OCABOT) -> dict[str, Any]:
+    """Balasan ocabot dengan teks tertentu."""
+    return comment(text, login)
 
 
 def check(
@@ -65,13 +85,37 @@ class FakeGitHub:
         self.fail: dict[str, int] = {}
         self.requests: list[tuple[str, str, dict[str, str], bytes | None]] = []
         self.posted: list[str] = []
+        self.telegram: list[dict[str, Any]] = []
+        self.telegram_status = 200
+        self.expiry: str | None = None
         self._pr_reads = 0
+
+    @property
+    def commands(self) -> list[str]:
+        """Komentar perintah merge yang ditulis."""
+        return [body for body in self.posted if body.startswith("/ocabot merge")]
+
+    @property
+    def notifications(self) -> list[str]:
+        """Komentar pemberitahuan yang ditulis."""
+        return [body for body in self.posted if body.startswith("Merge otomatis")]
 
     def __call__(
         self, method: str, url: str, headers: dict[str, str], body: bytes | None
+    ) -> tuple[int, bytes, dict[str, str]]:
+        """Jawab satu permintaan HTTP; header masa berlaku token ikut bila diset."""
+        status, data = self._answer(method, url, headers, body)
+        extra = {"github-authentication-token-expiration": self.expiry} if self.expiry else {}
+        return status, data, extra
+
+    def _answer(
+        self, method: str, url: str, headers: dict[str, str], body: bytes | None
     ) -> tuple[int, bytes]:
-        """Jawab satu permintaan HTTP."""
+        """Hitung status dan isi jawaban satu permintaan."""
         self.requests.append((method, url, headers, body))
+        if url.startswith(TELEGRAM_URL):
+            self.telegram.append(json.loads(body or b"{}"))
+            return self.telegram_status, b'{"ok": false}'
         parsed = urlparse(url)
         path = unquote(parsed.path)
         for fragment, status in self.fail.items():

@@ -4,9 +4,17 @@ on:
   workflow_call:
     inputs:
       head_sha:
-        description: SHA kepala PR yang dinilai.
+        description: SHA kepala PR yang dinilai. Isi tepat satu dari head_sha atau pr_number.
         type: string
-        required: true
+        default: ''
+      pr_number:
+        description: Nomor PR yang dinilai. Isi tepat satu dari head_sha atau pr_number.
+        type: string
+        default: ''
+      ocabot:
+        description: Login akun yang dipakai ocabot menulis balasan.
+        type: string
+        default: andhit-r
       penulis:
         description: Login akun bot Weblate pembuat PR.
         type: string
@@ -23,22 +31,38 @@ on:
       token:
         description: Token akun bot yang menulis komentar.
         required: true
+      telegram_token:
+        description: Token bot Telegram untuk pemberitahuan; opsional.
+        required: false
+      telegram_chat_id:
+        description: Id obrolan Telegram tujuan pemberitahuan; opsional.
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: weblate-automerge-${{ github.repository }}-${{ inputs.head_sha }}
+  group: weblate-automerge-${{ github.repository }}-${{ inputs.head_sha || inputs.pr_number }}
   cancel-in-progress: false
 
 jobs:
   automerge:
+    if: >-
+      github.event_name != 'issue_comment' || (
+      github.event.issue.pull_request != null
+      && github.event.issue.state == 'open'
+      && github.event.issue.user.login == inputs.penulis
+      && github.event.comment.user.login == inputs.ocabot)
     runs-on: ubuntu-latest
     steps:
       - name: Nilai PR terjemahan
         uses: undagi-ai-code/weblate-automerge@master
         with:
           head_sha: ${{ inputs.head_sha }}
+          pr_number: ${{ inputs.pr_number }}
+          ocabot: ${{ inputs.ocabot }}
+          telegram_token: ${{ secrets.telegram_token }}
+          telegram_chat_id: ${{ secrets.telegram_chat_id }}
           token: ${{ secrets.token }}
           penulis: ${{ inputs.penulis }}
           perintah: ${{ inputs.perintah }}

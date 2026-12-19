@@ -6,11 +6,11 @@ import pytest
 
 from tests.fakes import (
     BASE_SHA,
-    COMMAND,
     HEAD,
     MERGE_BASE,
     PATH,
     PO_HEADER,
+    POSTED,
     TOKEN,
     FakeGitHub,
     check,
@@ -31,14 +31,14 @@ def test_all_conditions_met_comments_once(capsys):
     """Semua syarat lolos menghasilkan tepat satu komentar perintah."""
     gh = FakeGitHub()
     assert run(gh) == 0
-    assert gh.posted == [COMMAND]
+    assert gh.commands == [POSTED]
 
 
 def test_custom_command_is_posted_verbatim():
     """Nilai perintah dikirim persis."""
     gh = FakeGitHub()
     assert run(gh, AUTOMERGE_PERINTAH="/ocabot merge minor") == 0
-    assert gh.posted == ["/ocabot merge minor"]
+    assert gh.commands == ["/ocabot merge minor\n<!-- weblate-automerge head=" + HEAD + " -->"]
 
 
 def test_new_translation_mixed_with_empty_strings_merges():
@@ -46,7 +46,7 @@ def test_new_translation_mixed_with_empty_strings_merges():
     gh = FakeGitHub()
     gh.contents[(PATH, HEAD)] = PO_HEADER + 'msgid "Hello"\nmsgstr "Halo"\n\nmsgid "Z"\nmsgstr ""\n'
     assert run(gh) == 0
-    assert gh.posted == [COMMAND]
+    assert gh.commands == [POSTED]
 
 
 def test_new_po_file_with_translations_merges():
@@ -55,7 +55,7 @@ def test_new_po_file_with_translations_merges():
     gh.files = [{"filename": PATH, "status": "added"}]
     del gh.contents[(PATH, MERGE_BASE)]
     assert run(gh) == 0
-    assert gh.posted == [COMMAND]
+    assert gh.commands == [POSTED]
 
 
 def test_pending_codecov_is_ignored():
@@ -64,7 +64,7 @@ def test_pending_codecov_is_ignored():
     gh.checks.append(check("codecov/project", status="in_progress", conclusion=None, app="codecov"))
     gh.statuses = [{"context": "ci/x", "state": "pending"}]
     assert run(gh) == 0
-    assert gh.posted == [COMMAND]
+    assert gh.commands == [POSTED]
 
 
 def test_pagination_reads_all_pages():
@@ -74,7 +74,7 @@ def test_pagination_reads_all_pages():
         {"filename": "mod_a/i18n/x.pot", "status": "modified"}
     ]
     assert run(gh) == 0
-    assert gh.posted == []
+    assert gh.commands == []
 
 
 def test_pr13_data_yields_merge_decision(capsys):
@@ -90,7 +90,7 @@ def test_pr13_data_yields_merge_decision(capsys):
         (ou, HEAD): (FIXTURES / "ou.head.po").read_text(),
     }
     assert run(gh) == 0
-    assert gh.posted == [COMMAND]
+    assert gh.commands == [POSTED]
 
 
 def test_pr13_format_only_module_alone_is_held(capsys):
@@ -103,7 +103,7 @@ def test_pr13_format_only_module_alone_is_held(capsys):
         (ou, HEAD): (FIXTURES / "ou.head.po").read_text(),
     }
     assert run(gh) == 0
-    assert gh.posted == []
+    assert gh.commands == []
     assert "syarat 7" in capsys.readouterr().out
 
 
@@ -223,7 +223,7 @@ def test_single_condition_failure_holds(name, mutate, syarat, capsys):
     gh = FakeGitHub()
     mutate(gh)
     assert run(gh) == 0
-    assert gh.posted == []
+    assert gh.commands == []
     assert f"syarat {syarat}" in capsys.readouterr().out
 
 
@@ -234,7 +234,7 @@ def test_head_changed_before_comment_holds(capsys):
         head={"sha": "d" * 40, "ref": "weblate-14.0", "repo": {"full_name": "org/mod"}}
     )
     assert run(gh) == 0
-    assert gh.posted == []
+    assert gh.commands == []
     assert "berubah" in capsys.readouterr().out
 
 
@@ -242,7 +242,7 @@ def test_dry_run_never_comments(capsys):
     """Dry run tidak menulis komentar walau semua syarat lolos."""
     gh = FakeGitHub()
     assert run(gh, AUTOMERGE_DRY_RUN="true") == 0
-    assert gh.posted == []
+    assert gh.commands == []
     assert "Dry run" in capsys.readouterr().out
 
 
@@ -262,7 +262,7 @@ def test_api_500_exits_1_without_comment_or_token(capsys, tmp_path):
     summary = tmp_path / "s.md"
     assert run(gh, GITHUB_STEP_SUMMARY=str(summary)) == 1
     out = capsys.readouterr()
-    assert gh.posted == []
+    assert gh.commands == []
     assert TOKEN not in out.out + out.err
     assert not summary.exists() or TOKEN not in summary.read_text()
 
@@ -286,7 +286,7 @@ def test_broken_po_exits_1_without_comment(capsys):
     gh = FakeGitHub()
     gh.contents[(PATH, HEAD)] = "ini bukan berkas po\n"
     assert run(gh) == 1
-    assert gh.posted == []
+    assert gh.commands == []
     assert TOKEN not in capsys.readouterr().err
 
 

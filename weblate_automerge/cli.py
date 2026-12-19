@@ -1,4 +1,4 @@
-"""Orkestrasi: baca konfigurasi dari environment, nilai PR, lalu berkomentar."""
+"""Orkestrasi: baca konfigurasi dari environment, nilai PR, berkomentar, dan memberi tahu."""
 
 from __future__ import annotations
 
@@ -7,14 +7,27 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from weblate_automerge.github import ApiError, GitHubClient, PullSource, Transport, urllib_transport
-from weblate_automerge.policy import evaluate
+from weblate_automerge.notify import (
+    TOKEN_WARN_DAYS,
+    already_notified,
+    notification_comment,
+    pr_message,
+    redact,
+    send_telegram,
+    token_days_left,
+)
+from weblate_automerge.policy import command_comment, evaluate
 from weblate_automerge.translations import PoParseError
 
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+NUMBER_PATTERN = re.compile(r"^[1-9][0-9]{0,9}$")
 DEFAULT_API_URL = "https://api.github.com"
+DEFAULT_SERVER_URL = "https://github.com"
+DEFAULT_OCABOT = "andhit-r"
 
 
 class ConfigError(Exception):
@@ -27,21 +40,36 @@ class Config:
 
     Attributes:
         repo: ``owner/repo`` tempat PR berada.
-        head_sha: SHA kepala PR yang dinilai.
+        head_sha: SHA kepala PR yang dinilai; kosong bila PR ditunjuk lewat nomor.
+        pr_number: Nomor PR; ``None`` bila PR dicari lewat ``head_sha``.
         token: Token untuk API dan berkomentar.
         penulis: Login akun bot yang diizinkan.
         perintah: Isi komentar merge.
         dry_run: Bila ``True`` hanya melaporkan.
         api_url: URL dasar API GitHub.
+        server_url: URL dasar situs GitHub, untuk tautan PR di pesan.
+        ocabot: Login akun yang dipakai ocabot menulis balasan.
+        telegram_token: Token bot Telegram; kosong berarti pemberitahuan Telegram mati.
+        telegram_chat_id: Id obrolan Telegram tujuan.
     """
 
     repo: str
     head_sha: str
+    pr_number: int | None
     token: str
     penulis: str
     perintah: str
     dry_run: bool
     api_url: str
+    server_url: str = DEFAULT_SERVER_URL
+    ocabot: str = DEFAULT_OCABOT
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+
+    @property
+    def secrets(self) -> tuple[str, str]:
+        """Rahasia yang wajib disensor di semua keluaran."""
+        return (self.token, self.telegram_token)
 
 
 def load_config(env: Mapping[str, str]) -> Config:
@@ -49,20 +77,26 @@ def load_config(env: Mapping[str, str]) -> Config:
 
     Args:
         env: Variabel environment (``AUTOMERGE_*``, ``GITHUB_REPOSITORY``,
-            ``GITHUB_API_URL``).
+            ``GITHUB_API_URL``, ``GITHUB_SERVER_URL``).
 
     Returns:
         Konfigurasi tervalidasi.
 
     Raises:
-        ConfigError: Bila ada nilai wajib hilang atau bentuknya salah.
+        ConfigError: Bila ada nilai wajib hilang, bentuknya salah, atau ``head_sha``
+            dan ``pr_number`` sama-sama kosong atau sama-sama terisi.
     """
     repo = env.get("GITHUB_REPOSITORY", "")
     if not REPO_PATTERN.fullmatch(repo):
         raise ConfigError("GITHUB_REPOSITORY tidak valid")
     head_sha = env.get("AUTOMERGE_HEAD_SHA", "").strip().lower()
-    if not SHA_PATTERN.fullmatch(head_sha):
+    number_text = env.get("AUTOMERGE_PR_NUMBER", "").strip()
+    if bool(head_sha) == bool(number_text):
+        raise ConfigError("tepat satu dari head_sha atau pr_number wajib diisi")
+    if head_sha and not SHA_PATTERN.fullmatch(head_sha):
         raise ConfigError("head_sha harus SHA commit 40 digit heksadesimal")
+    if number_text and not NUMBER_PATTERN.fullmatch(number_text):
+        raise ConfigError("pr_number harus bilangan bulat positif")
     token = env.get("AUTOMERGE_TOKEN", "")
     if not token:
         raise ConfigError("token wajib diisi")
@@ -73,24 +107,28 @@ def load_config(env: Mapping[str, str]) -> Config:
     return Config(
         repo=repo,
         head_sha=head_sha,
+        pr_number=int(number_text) if number_text else None,
         token=token,
         penulis=penulis,
         perintah=perintah,
         dry_run=env.get("AUTOMERGE_DRY_RUN", "false").strip().lower() == "true",
         api_url=env.get("GITHUB_API_URL") or DEFAULT_API_URL,
+        server_url=(env.get("GITHUB_SERVER_URL") or DEFAULT_SERVER_URL).rstrip("/"),
+        ocabot=env.get("AUTOMERGE_OCABOT", "").strip() or DEFAULT_OCABOT,
+        telegram_token=env.get("AUTOMERGE_TELEGRAM_TOKEN", "").strip(),
+        telegram_chat_id=env.get("AUTOMERGE_TELEGRAM_CHAT_ID", "").strip(),
     )
 
 
-def _report(message: str, env: Mapping[str, str], token: str = "") -> None:
+def _report(message: str, env: Mapping[str, str], secrets: tuple[str, ...] = ()) -> None:
     """Tulis pesan ke log dan ``GITHUB_STEP_SUMMARY``.
 
     Args:
         message: Teks laporan.
         env: Environment, dipakai untuk menemukan berkas ringkasan.
-        token: Token yang disensor bila kebetulan muncul di pesan.
+        secrets: Rahasia yang disensor bila kebetulan muncul di pesan.
     """
-    if token:
-        message = message.replace(token, "***")
+    message = redact(message, *secrets)
     print(message)
     summary = env.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -98,24 +136,114 @@ def _report(message: str, env: Mapping[str, str], token: str = "") -> None:
             handle.write(message + "\n")
 
 
-def run(config: Config, transport: Transport, env: Mapping[str, str]) -> int:
-    """Jalankan penilaian dan, bila lolos, tulis komentar merge.
+def _warn(message: str, env: Mapping[str, str], secrets: tuple[str, ...]) -> None:
+    """Tulis peringatan ke log (anotasi Actions) dan ringkasan, tanpa mengubah exit code.
+
+    Args:
+        message: Teks peringatan.
+        env: Environment untuk berkas ringkasan.
+        secrets: Rahasia yang disensor.
+    """
+    _report(f"::warning::{message}", env, secrets)
+
+
+def _send_telegram(config: Config, transport: Transport, env: Mapping[str, str], text: str) -> None:
+    """Kirim pesan Telegram bila dikonfigurasi; kegagalan hanya menjadi peringatan.
 
     Args:
         config: Konfigurasi eksekusi.
         transport: Pengirim HTTP.
-        env: Environment untuk laporan ringkasan.
+        env: Environment untuk laporan.
+        text: Isi pesan.
+    """
+    if not (config.telegram_token and config.telegram_chat_id):
+        _warn("Telegram tidak dikonfigurasi; pesan tidak dikirim", env, config.secrets)
+        return
+    try:
+        send_telegram(transport, config.telegram_token, config.telegram_chat_id, text)
+    except ApiError as exc:
+        _warn(f"Telegram gagal: {exc}", env, config.secrets)
 
-    Returns:
-        ``0`` bila PR dikomentari, dilaporkan (dry run), atau ditahan; galat
-        dilempar ke pemanggil.
+
+def _notify(
+    client: GitHubClient,
+    source: PullSource,
+    config: Config,
+    transport: Transport,
+    env: Mapping[str, str],
+    pr: dict[str, Any],
+    code: str,
+) -> None:
+    """Beri tahu manusia satu kali per sebab per kepala PR: Telegram dulu, lalu komentar.
+
+    Args:
+        client: Klien API.
+        source: Sumber data PR (untuk membaca komentar penanda).
+        config: Konfigurasi eksekusi.
+        transport: Pengirim HTTP.
+        env: Environment untuk laporan.
+        pr: Objek PR.
+        code: Kode sebab (kunci ``notify.SEBAB``).
 
     Raises:
-        ApiError: Bila API GitHub gagal.
-        PoParseError: Bila ada ``.po`` yang tidak dapat diurai.
+        ApiError: Hanya bila komentar PR tidak dapat dibaca untuk memeriksa penanda.
     """
-    client = GitHubClient(config.token, config.api_url, transport)
+    number = pr["number"]
+    head = pr["head"]["sha"]
+    if already_notified(source.comments(), code, head):
+        _report(f"PR #{number}: sebab {code} sudah diberitahukan untuk kepala ini", env)
+        return
+    if config.dry_run:
+        _report(f"Dry run PR #{number}: akan memberi tahu sebab {code}", env)
+        return
+    url = pr.get("html_url") or f"{config.server_url}/{config.repo}/pull/{number}"
+    _send_telegram(config, transport, env, pr_message(config.repo, number, url, code))
+    try:
+        client.post_comment(config.repo, number, notification_comment(code, head))
+    except ApiError as exc:
+        _warn(f"Komentar pemberitahuan gagal: {exc}", env, config.secrets)
+
+
+def _warn_token_expiry(
+    client: GitHubClient, config: Config, transport: Transport, env: Mapping[str, str]
+) -> None:
+    """Kirim peringatan Telegram bila token GitHub kedaluwarsa kurang dari 30 hari.
+
+    Args:
+        client: Klien API; membawa header masa berlaku dari respons terakhir.
+        config: Konfigurasi eksekusi.
+        transport: Pengirim HTTP.
+        env: Environment untuk laporan.
+    """
+    days = token_days_left(client.token_expiration)
+    if days is None or days >= TOKEN_WARN_DAYS:
+        return
+    text = (
+        f"weblate-automerge\nRepo: {config.repo}\n"
+        f"Token bot GitHub kedaluwarsa dalam {max(int(days), 0)} hari "
+        f"({client.token_expiration}). Perbarui WEBLATE_AUTOMERGE_TOKEN."
+    )
+    _send_telegram(config, transport, env, text)
+
+
+def _resolve_pr(client: GitHubClient, config: Config, env: Mapping[str, str]) -> dict | None:
+    """Temukan PR yang dinilai, lewat nomor atau lewat ``head_sha``.
+
+    Args:
+        client: Klien API.
+        config: Konfigurasi eksekusi.
+        env: Environment untuk laporan.
+
+    Returns:
+        Objek PR terbuka, atau ``None`` bila syarat 1 tidak terpenuhi (sudah dilaporkan).
+    """
     prefix = f"/repos/{config.repo}"
+    if config.pr_number is not None:
+        pr = client.get_json(f"{prefix}/pulls/{config.pr_number}")
+        if pr.get("state") != "open":
+            _report(f"Ditahan: syarat 1: PR #{config.pr_number} tidak terbuka", env, config.secrets)
+            return None
+        return pr
     candidates = [
         pr
         for pr in client.paginate(f"{prefix}/commits/{config.head_sha}/pulls")
@@ -125,24 +253,82 @@ def run(config: Config, transport: Transport, env: Mapping[str, str]) -> int:
         _report(
             f"Ditahan: syarat 1: ditemukan {len(candidates)} PR terbuka untuk {config.head_sha}",
             env,
-            config.token,
+            config.secrets,
         )
+        return None
+    return client.get_json(f"{prefix}/pulls/{candidates[0]['number']}")
+
+
+def run(config: Config, transport: Transport, env: Mapping[str, str]) -> int:
+    """Jalankan penilaian; bila lolos tulis komentar merge, bila perlu beri tahu manusia.
+
+    Args:
+        config: Konfigurasi eksekusi.
+        transport: Pengirim HTTP.
+        env: Environment untuk laporan ringkasan.
+
+    Returns:
+        ``0`` bila PR dikomentari, dilaporkan (dry run), atau ditahan; galat
+        dilempar ke pemanggil setelah pemberitahuan ``galat`` (bila PR sudah diketahui).
+
+    Raises:
+        ApiError: Bila API GitHub gagal.
+        PoParseError: Bila ada ``.po`` yang tidak dapat diurai.
+    """
+    client = GitHubClient(config.token, config.api_url, transport)
+    pr = _resolve_pr(client, config, env)
+    if pr is None:
         return 0
-    number = candidates[0]["number"]
-    pr = client.get_json(f"{prefix}/pulls/{number}")
-    decision = evaluate(pr, PullSource(client, config.repo, pr), config.penulis)
+    source = PullSource(client, config.repo, pr)
+    try:
+        return _assess(client, source, config, transport, env, pr)
+    except (ApiError, PoParseError):
+        try:
+            _notify(client, source, config, transport, env, pr, "galat")
+        except ApiError as exc:
+            _warn(f"Pemberitahuan galat gagal: {exc}", env, config.secrets)
+        raise
+
+
+def _assess(
+    client: GitHubClient,
+    source: PullSource,
+    config: Config,
+    transport: Transport,
+    env: Mapping[str, str],
+    pr: dict[str, Any],
+) -> int:
+    """Nilai PR yang sudah ditemukan lalu berkomentar atau menahan.
+
+    Args:
+        client: Klien API.
+        source: Sumber data PR.
+        config: Konfigurasi eksekusi.
+        transport: Pengirim HTTP.
+        env: Environment untuk laporan.
+        pr: Objek PR.
+
+    Returns:
+        Selalu ``0``; galat dilempar.
+    """
+    number = pr["number"]
+    head = pr["head"]["sha"]
+    decision = evaluate(pr, source, config.penulis, config.ocabot)
     if not decision.merge:
-        _report(f"Ditahan PR #{number}: {'; '.join(decision.reasons)}", env, config.token)
+        _report(f"Ditahan PR #{number}: {'; '.join(decision.reasons)}", env, config.secrets)
+        if decision.notify:
+            _notify(client, source, config, transport, env, pr, decision.notify)
         return 0
-    latest = client.get_json(f"{prefix}/pulls/{number}")
-    if latest["head"]["sha"] != config.head_sha or latest.get("state") != "open":
-        _report(f"Ditahan PR #{number}: kepala PR berubah sebelum berkomentar", env, config.token)
+    latest = client.get_json(f"/repos/{config.repo}/pulls/{number}")
+    if latest["head"]["sha"] != head or latest.get("state") != "open":
+        _report(f"Ditahan PR #{number}: kepala PR berubah sebelum berkomentar", env, config.secrets)
         return 0
     if config.dry_run:
         _report(f"Dry run PR #{number}: semua syarat lolos, komentar tidak ditulis", env)
         return 0
-    client.post_comment(config.repo, number, config.perintah)
+    client.post_comment(config.repo, number, command_comment(config.perintah, head))
     _report(f"PR #{number}: komentar {config.perintah!r} ditulis", env)
+    _warn_token_expiry(client, config, transport, env)
     return 0
 
 
@@ -157,10 +343,9 @@ def main(env: Mapping[str, str] | None = None, transport: Transport = urllib_tra
         Exit code: ``0`` untuk komentar/dry run/ditahan, ``1`` untuk galat.
     """
     env = os.environ if env is None else env
-    token = env.get("AUTOMERGE_TOKEN", "")
+    secrets = (env.get("AUTOMERGE_TOKEN", ""), env.get("AUTOMERGE_TELEGRAM_TOKEN", ""))
     try:
         return run(load_config(env), transport, env)
     except (ConfigError, ApiError, PoParseError) as exc:
-        message = str(exc).replace(token, "***") if token else str(exc)
-        print(f"Galat: {message}", file=sys.stderr)
+        print(f"Galat: {redact(str(exc), *secrets)}", file=sys.stderr)
         return 1
