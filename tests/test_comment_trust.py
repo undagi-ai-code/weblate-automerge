@@ -25,7 +25,7 @@ MARKED = f"/ocabot merge patch\n<!-- weblate-automerge head={HEAD} -->"
 
 def run(gh):
     """Jalankan main dengan GitHub palsu dan Telegram aktif."""
-    return main(env_for(**TG_ENV), gh)
+    return main(env_for(**TG_ENV), gh, sleep=lambda seconds: None)
 
 
 def test_member_command_holds():
@@ -171,6 +171,6 @@ def test_comment_reread_api_500_exits_1_without_command():
                 return 500, b"{}", {}
         return inner(method, url, headers, body)
 
-    assert main(env_for(**TG_ENV), flaky) == 1
+    assert main(env_for(**TG_ENV), flaky, sleep=lambda seconds: None) == 1
     assert calls["n"] >= 2
     assert gh.commands == []

@@ -91,6 +91,20 @@ perintah manusia (yang tetap menahan PR).
   membuat PR dinilai dari awal.
 - `you are not allowed to merge` langsung diberitahukan tanpa coba ulang.
 
+## Gangguan API GitHub
+
+Permintaan `GET` ke API GitHub yang dibalas 429, 500, 502, 503, 504, atau gagal tersambung dicoba ulang
+dengan jeda 10, 30, 60, 120, lalu 240 detik. Jeda itu jatah satu run yang dipakai bersama semua `GET`
+(paling lama 460 detik), bukan per permintaan; jatah habis berarti run berakhir dengan exit 1 seperti
+sebelumnya. Status lain (401, 403, 404, 422) langsung gagal. `POST` komentar tidak pernah diulang,
+karena respons 5xx bisa datang setelah komentar tersimpan dan perintah merge akan tertulis dua kali.
+Header `Retry-After` tidak dipakai, dan tidak ada input baru.
+
+- Tiap percobaan ulang menulis satu baris log (metode, path tanpa query, sebab, jeda), tanpa token.
+- Bila jeda terjadi saat kepala PR dan komentar dibaca ulang tepat sebelum perintah merge, kedua
+  pembacaan diulang dari awal sampai satu putaran selesai tanpa jeda.
+- `dry_run` memakai percobaan ulang yang sama.
+
 ## Siapa yang dihitung
 
 Repo modul publik, jadi komentar orang luar diabaikan sepenuhnya (login dan `@nama` dibandingkan tanpa
@@ -111,6 +125,11 @@ merah, merge gagal setelah coba ulang, ocabot menolak izin, berkas di luar allow
 bila PR sudah diketahui. Tidak diberitahukan karena normal: CI belum selesai, merge sedang diproses,
 tidak ada terjemahan baru, draft, fork, penulis lain.
 
+- Galat API sebelum PR dikenali (mis. 503 menetap saat mencari PR) mengirim satu pesan Telegram berisi
+  repo, nomor PR atau SHA masukan, dan sebab `galat`, lalu exit 1. Tanpa komentar PR dan tanpa pencegah
+  pesan ganda, karena penandanya tidak dapat dibaca; paling banyak satu pesan per run. Hal yang sama
+  berlaku bila PR sudah dikenali tetapi komentar PR tidak terbaca. Galat konfigurasi dan `dry_run`
+  tidak mengirim apa pun.
 - Sekali per sebab per kepala PR. Penandanya komentar PR berisi `weblate-automerge notif=<kode> head=<sha>`.
 - Telegram gagal atau secret kosong hanya menjadi peringatan di log; komentar tetap ditulis dan exit
   code tidak berubah.

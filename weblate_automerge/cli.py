@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +13,7 @@ from weblate_automerge.github import ApiError, GitHubClient, PullSource, Transpo
 from weblate_automerge.notify import (
     TOKEN_WARN_DAYS,
     already_notified,
+    input_message,
     notification_comment,
     pr_message,
     redact,
@@ -259,24 +260,66 @@ def _resolve_pr(client: GitHubClient, config: Config, env: Mapping[str, str]) ->
     return client.get_json(f"{prefix}/pulls/{candidates[0]['number']}")
 
 
-def run(config: Config, transport: Transport, env: Mapping[str, str]) -> int:
+def _notify_unreadable(
+    config: Config,
+    transport: Transport,
+    env: Mapping[str, str],
+    reference: str,
+) -> None:
+    """Kirim satu pesan Telegram ``galat`` tanpa komentar PR dan tanpa penanda.
+
+    Dipakai saat penanda pemberitahuan tidak dapat dibaca (PR belum dikenali atau
+    komentar PR tidak terbaca), jadi tak ada pencegah pesan ganda selain satu kali per run.
+
+    Args:
+        config: Konfigurasi eksekusi.
+        transport: Pengirim HTTP.
+        env: Environment untuk laporan.
+        reference: Masukan penunjuk PR, mis. ``PR #7`` atau ``SHA <sha>``.
+    """
+    if config.dry_run:
+        _report("Dry run: akan memberi tahu sebab galat lewat Telegram", env)
+        return
+    _send_telegram(config, transport, env, input_message(config.repo, reference, "galat"))
+
+
+def run(
+    config: Config,
+    transport: Transport,
+    env: Mapping[str, str],
+    sleep: Callable[[float], None] | None = None,
+) -> int:
     """Jalankan penilaian; bila lolos tulis komentar merge, bila perlu beri tahu manusia.
 
     Args:
         config: Konfigurasi eksekusi.
         transport: Pengirim HTTP.
         env: Environment untuk laporan ringkasan.
+        sleep: Fungsi tidur untuk jeda percobaan ulang ``GET``; bawaan ``time.sleep``.
 
     Returns:
         ``0`` bila PR dikomentari, dilaporkan (dry run), atau ditahan; galat
-        dilempar ke pemanggil setelah pemberitahuan ``galat`` (bila PR sudah diketahui).
+        dilempar ke pemanggil setelah pemberitahuan ``galat``.
 
     Raises:
-        ApiError: Bila API GitHub gagal.
+        ApiError: Bila API GitHub gagal. Sebelum PR dikenali, satu pesan Telegram
+            dikirim (tanpa komentar PR); sesudahnya lewat ``_notify``, dan bila komentar
+            PR tak terbaca tetap satu pesan Telegram tanpa komentar.
         PoParseError: Bila ada ``.po`` yang tidak dapat diurai.
     """
-    client = GitHubClient(config.token, config.api_url, transport)
-    pr = _resolve_pr(client, config, env)
+    client = GitHubClient(
+        config.token,
+        config.api_url,
+        transport,
+        sleep=sleep,
+        log=lambda message: _report(message, env, config.secrets),
+    )
+    try:
+        pr = _resolve_pr(client, config, env)
+    except ApiError:
+        reference = f"PR #{config.pr_number}" if config.pr_number else f"SHA {config.head_sha}"
+        _notify_unreadable(config, transport, env, reference)
+        raise
     if pr is None:
         return 0
     source = PullSource(client, config.repo, pr)
@@ -287,6 +330,7 @@ def run(config: Config, transport: Transport, env: Mapping[str, str]) -> int:
             _notify(client, source, config, transport, env, pr, "galat")
         except ApiError as exc:
             _warn(f"Pemberitahuan galat gagal: {exc}", env, config.secrets)
+            _notify_unreadable(config, transport, env, f"PR #{pr['number']}")
         raise
 
 
@@ -301,7 +345,9 @@ def _assess(
     """Nilai PR yang sudah ditemukan lalu berkomentar atau menahan.
 
     Tepat sebelum menulis perintah, kepala PR dan komentar dibaca ulang dari API dan
-    syarat 6 dinilai lagi; perintah yang muncul di sela itu menahan run ini.
+    syarat 6 dinilai lagi; perintah yang muncul di sela itu menahan run ini. Bila
+    pembacaan itu diselingi jeda percobaan ulang, kedua pembacaan diulang dari awal
+    sampai satu putaran selesai tanpa jeda, supaya keputusan memakai data segar.
 
     Args:
         client: Klien API.
@@ -322,16 +368,22 @@ def _assess(
         if decision.notify:
             _notify(client, source, config, transport, env, pr, decision.notify)
         return 0
-    latest = client.get_json(f"/repos/{config.repo}/pulls/{number}")
-    if latest["head"]["sha"] != head or latest.get("state") != "open":
-        _report(f"Ditahan PR #{number}: kepala PR berubah sebelum berkomentar", env, config.secrets)
-        return 0
-    recheck = check_comments(source.comments(), head, config.ocabot, config.penulis)
-    if not recheck.merge:
-        _report(f"Ditahan PR #{number}: {'; '.join(recheck.reasons)}", env, config.secrets)
-        if recheck.notify:
-            _notify(client, source, config, transport, env, pr, recheck.notify)
-        return 0
+    while True:
+        mark = client.pauses
+        latest = client.get_json(f"/repos/{config.repo}/pulls/{number}")
+        if latest["head"]["sha"] != head or latest.get("state") != "open":
+            _report(
+                f"Ditahan PR #{number}: kepala PR berubah sebelum berkomentar", env, config.secrets
+            )
+            return 0
+        recheck = check_comments(source.comments(), head, config.ocabot, config.penulis)
+        if not recheck.merge:
+            _report(f"Ditahan PR #{number}: {'; '.join(recheck.reasons)}", env, config.secrets)
+            if recheck.notify:
+                _notify(client, source, config, transport, env, pr, recheck.notify)
+            return 0
+        if client.pauses == mark:
+            break
     if config.dry_run:
         _report(f"Dry run PR #{number}: semua syarat lolos, komentar tidak ditulis", env)
         return 0
@@ -341,12 +393,17 @@ def _assess(
     return 0
 
 
-def main(env: Mapping[str, str] | None = None, transport: Transport = urllib_transport) -> int:
+def main(
+    env: Mapping[str, str] | None = None,
+    transport: Transport = urllib_transport,
+    sleep: Callable[[float], None] | None = None,
+) -> int:
     """Titik masuk CLI.
 
     Args:
         env: Environment; bawaan ``os.environ``.
         transport: Pengirim HTTP; diganti pada test.
+        sleep: Fungsi tidur untuk jeda percobaan ulang; diganti pada test.
 
     Returns:
         Exit code: ``0`` untuk komentar/dry run/ditahan, ``1`` untuk galat.
@@ -354,7 +411,7 @@ def main(env: Mapping[str, str] | None = None, transport: Transport = urllib_tra
     env = os.environ if env is None else env
     secrets = (env.get("AUTOMERGE_TOKEN", ""), env.get("AUTOMERGE_TELEGRAM_TOKEN", ""))
     try:
-        return run(load_config(env), transport, env)
+        return run(load_config(env), transport, env, sleep)
     except (ConfigError, ApiError, PoParseError) as exc:
         print(f"Galat: {redact(str(exc), *secrets)}", file=sys.stderr)
         return 1

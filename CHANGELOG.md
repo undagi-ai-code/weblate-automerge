@@ -4,6 +4,9 @@
 
 ### Diperbaiki
 
+- Gangguan singkat API GitHub tidak lagi menggagalkan run: `GET` dicoba ulang pada 429, 500, 502, 503, 504, dan galat koneksi dengan jeda 10, 30, 60, 120, 240 detik (jatah satu run, paling lama 460 detik); `POST` tidak pernah diulang.
+- Galat API sebelum PR dikenali, atau saat komentar PR tak terbaca, kini mengirim satu pesan Telegram (tanpa komentar PR) sebelum exit 1.
+- Pembacaan ulang kepala PR dan komentar sebelum perintah merge diulang bila diselingi jeda percobaan ulang.
 - Komentar orang luar diabaikan: perintah bertanda dan penanda `notif=` hanya dari `penulis`, perintah manusia hanya dari OWNER/MEMBER/COLLABORATOR, balasan gagal ocabot hanya bila menyebut `@penulis`.
 - Komentar dibaca ulang dari API dan syarat 6 dinilai ulang tepat sebelum perintah merge ditulis.
 

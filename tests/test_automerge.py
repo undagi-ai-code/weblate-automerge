@@ -25,7 +25,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "pr13"
 
 def run(gh, **env):
     """Jalankan main dengan GitHub palsu; kembalikan exit code."""
-    return main(env_for(**env), gh)
+    return main(env_for(**env), gh, sleep=lambda seconds: None)
 
 
 def test_all_conditions_met_comments_once(capsys):

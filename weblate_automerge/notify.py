@@ -88,6 +88,20 @@ def pr_message(repo: str, number: int, url: str, code: str) -> str:
     return f"weblate-automerge\nRepo: {repo}\nPR #{number}: {url}\nSebab: {SEBAB[code]}"
 
 
+def input_message(repo: str, reference: str, code: str) -> str:
+    """Susun pesan Telegram teks polos untuk galat yang belum punya tautan PR.
+
+    Args:
+        repo: ``owner/repo``.
+        reference: Masukan yang menunjuk PR, mis. ``PR #7`` atau ``SHA <sha>``.
+        code: Kode sebab.
+
+    Returns:
+        Teks berisi repo, masukan, dan sebab tetap.
+    """
+    return f"weblate-automerge\nRepo: {repo}\nMasukan: {reference}\nSebab: {SEBAB[code]}"
+
+
 def token_days_left(value: str | None, now: datetime | None = None) -> float | None:
     """Hitung sisa hari masa berlaku token dari header GitHub.
 

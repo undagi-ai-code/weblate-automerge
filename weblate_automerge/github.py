@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,6 +12,8 @@ from typing import Any
 
 PER_PAGE = 100
 TIMEOUT_SECONDS = 30
+RETRY_DELAYS = (10, 30, 60, 120, 240)
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 Transport = Callable[
     [str, str, dict[str, str], bytes | None], tuple[int, bytes] | tuple[int, bytes, dict[str, str]]
@@ -69,19 +72,34 @@ class GitHubClient:
         api_url: URL dasar API tanpa garis miring akhir.
         token_expiration: Nilai header masa berlaku token dari respons terakhir yang
             memuatnya; ``None`` bila belum pernah terlihat.
+        pauses: Jumlah jeda percobaan ulang yang sudah dijalani klien ini; pembanding
+            sebelum dan sesudah sebuah pembacaan menunjukkan apakah ada jeda di sela itu.
     """
 
-    def __init__(self, token: str, api_url: str, transport: Transport = urllib_transport):
+    def __init__(
+        self,
+        token: str,
+        api_url: str,
+        transport: Transport = urllib_transport,
+        sleep: Callable[[float], None] | None = None,
+        log: Callable[[str], None] | None = None,
+    ):
         """Siapkan klien.
 
         Args:
             token: Token akses; hanya dikirim sebagai header, tidak pernah dicatat.
             api_url: URL dasar API, mis. ``https://api.github.com``.
             transport: Fungsi pengirim HTTP; diganti pada test.
+            sleep: Fungsi tidur untuk jeda percobaan ulang; bawaan ``time.sleep``.
+            log: Penerima satu baris log per percobaan ulang; bawaan ``print``.
         """
         self.api_url = api_url.rstrip("/")
         self._token = token
         self._transport = transport
+        self._sleep = sleep if sleep is not None else time.sleep
+        self._log = log if log is not None else print
+        self._delays = list(RETRY_DELAYS)
+        self.pauses = 0
         self.token_expiration: str | None = None
 
     def request(
@@ -102,6 +120,16 @@ class GitHubClient:
         Returns:
             Pasangan kode status dan isi respons. Header masa berlaku token,
             bila ada, disimpan di ``token_expiration``.
+
+        Raises:
+            ApiError: Bila koneksi gagal dan permintaan bukan ``GET`` atau jatah jeda habis.
+
+        Note:
+            Hanya ``GET`` dicoba ulang (status 429, 500, 502, 503, 504, atau galat
+            koneksi) dengan jeda 10, 30, 60, 120, 240 detik. Jatah itu dipakai bersama
+            oleh semua ``GET`` selama klien hidup (total paling lama 460 detik); habis
+            berarti status terakhir dikembalikan atau galat koneksi dilempar. ``POST``
+            tidak pernah diulang karena respons 5xx bisa datang setelah komentar tersimpan.
         """
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -113,12 +141,36 @@ class GitHubClient:
         if payload is not None:
             body = json.dumps(payload).encode()
             headers["Content-Type"] = "application/json"
-        result = self._transport(method, self.api_url + path, headers, body)
-        if len(result) == 3:
-            expiry = result[2].get(EXPIRY_HEADER)
-            if expiry:
-                self.token_expiration = expiry
-        return result[0], result[1]
+        url = self.api_url + path
+        while True:
+            try:
+                result = self._transport(method, url, headers, body)
+            except ApiError:
+                if method != "GET" or not self._delays:
+                    raise
+                self._pause(method, path, "koneksi gagal")
+                continue
+            if len(result) == 3:
+                expiry = result[2].get(EXPIRY_HEADER)
+                if expiry:
+                    self.token_expiration = expiry
+            if method == "GET" and result[0] in RETRY_STATUSES and self._delays:
+                self._pause(method, path, f"status {result[0]}")
+                continue
+            return result[0], result[1]
+
+    def _pause(self, method: str, path: str, reason: str) -> None:
+        """Ambil jeda berikutnya dari jatah run, catat satu baris log, lalu tidur.
+
+        Args:
+            method: Metode HTTP permintaan yang akan diulang.
+            path: Path permintaan; query dibuang dari log.
+            reason: Sebab singkat (status atau galat koneksi).
+        """
+        delay = self._delays.pop(0)
+        self.pauses += 1
+        self._log(f"Coba ulang {method} {path.split('?')[0]}: {reason}; jeda {delay} detik")
+        self._sleep(delay)
 
     def get_json(self, path: str) -> Any:
         """Ambil JSON dari path; status selain 2xx menjadi galat.

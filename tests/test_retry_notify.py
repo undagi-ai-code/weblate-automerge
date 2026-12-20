@@ -33,7 +33,7 @@ TG_ENV = {"AUTOMERGE_TELEGRAM_TOKEN": TG_TOKEN, "AUTOMERGE_TELEGRAM_CHAT_ID": TG
 
 def run(gh, **env):
     """Jalankan main dengan GitHub palsu dan Telegram aktif."""
-    return main(env_for(**{**TG_ENV, **env}), gh)
+    return main(env_for(**{**TG_ENV, **env}), gh, sleep=lambda seconds: None)
 
 
 def expiry_in(days: float) -> str:
@@ -299,12 +299,13 @@ def test_script_error_notifies_when_pr_known(capsys):
     assert TOKEN not in out.out + out.err and TG_TOKEN not in out.out + out.err
 
 
-def test_script_error_before_pr_known_sends_nothing():
-    """Galat sebelum PR diketahui tidak memicu pesan."""
+def test_script_error_before_pr_known_sends_one_message_without_comment():
+    """Galat sebelum PR diketahui: satu pesan Telegram, tanpa komentar PR."""
     gh = FakeGitHub()
     gh.fail = {"/pulls": 500}
     assert run(gh) == 1
-    assert gh.telegram == []
+    assert len(gh.telegram) == 1
+    assert gh.posted == []
 
 
 def test_pr_number_mode_comments_and_reads_head_from_pr():
