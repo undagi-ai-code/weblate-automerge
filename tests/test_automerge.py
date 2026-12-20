@@ -59,6 +59,25 @@ def test_new_po_file_with_translations_merges():
     assert gh.commands == [POSTED]
 
 
+def test_new_empty_po_file_merges():
+    """Berkas .po baru yang seluruh msgstr-nya kosong lolos."""
+    gh = FakeGitHub()
+    gh.files = [{"filename": PATH, "status": "added"}]
+    del gh.contents[(PATH, MERGE_BASE)]
+    gh.contents[(PATH, HEAD)] = PO_HEADER + 'msgid "Hello"\nmsgstr ""\n'
+    assert run(gh) == 0
+    assert gh.commands == [POSTED]
+
+
+def test_new_empty_entry_in_old_file_merges():
+    """Teks sumber baru yang kosong pada .po lama lolos."""
+    gh = FakeGitHub()
+    base = gh.contents[(PATH, MERGE_BASE)]
+    gh.contents[(PATH, HEAD)] = base + '\nmsgid "Baru"\nmsgstr ""\n'
+    assert run(gh) == 0
+    assert gh.commands == [POSTED]
+
+
 def test_pending_codecov_is_ignored():
     """Check aplikasi lain yang tertunda diabaikan."""
     gh = FakeGitHub()
@@ -210,8 +229,8 @@ def held_cases():
             7,
         ),
         (
-            "hanya string kosong baru",
-            po('msgid "Hello"\nmsgstr ""\n', 'msgid "Hello"\nmsgstr ""\n\nmsgid "N"\nmsgstr ""\n'),
+            "hanya entri lama menjadi fuzzy",
+            po('msgid "Hello"\nmsgstr "Halo"\n', '#, fuzzy\nmsgid "Hello"\nmsgstr "Halo2"\n'),
             7,
         ),
     ]

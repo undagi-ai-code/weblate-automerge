@@ -20,9 +20,13 @@ Satu syarat gagal berarti PR ditahan (bukan galat). Alasannya ditulis ke log dan
    `neutral`. Check aplikasi lain dan commit status yang gagal menahan; yang tertunda diabaikan.
 6. Belum ada perintah merge yang menahan PR (lihat "Coba ulang merge" di bawah). Hanya komentar
    dari yang berhak dihitung (lihat "Siapa yang dihitung").
-7. Ada terjemahan baru atau berubah: minimal satu entri aktif, bukan `fuzzy`, yang `msgstr`-nya terisi
-   dan berbeda dari merge base. Header, lipatan baris, komentar, entri usang, `fuzzy`, dan terjemahan
-   yang dikosongkan tidak dihitung; string kosong lain tidak menahan PR.
+7. Ada berkas, teks, atau terjemahan baru. Lolos bila minimal satu `.po` di PR memenuhi salah satu:
+   berkasnya belum ada di merge base (terisi atau tidak); ada entri aktif dengan kunci
+   `(msgctxt, msgid, msgid_plural)` yang belum ada di merge base, termasuk yang `msgstr`-nya kosong atau
+   `fuzzy`; atau ada terjemahan terisi, bukan `fuzzy`, yang nilainya berbeda dari merge base. Tetap
+   ditahan: perubahan header, lipatan baris, komentar atau lokasi, entri menjadi usang atau terhapus,
+   terjemahan yang dikosongkan, dan entri lama yang hanya menjadi `fuzzy`. Terjemahan kosong boleh masuk
+   karena diisi belakangan lewat Weblate.
 
 Tepat sebelum berkomentar, PR dan seluruh komentarnya dibaca ulang dari API (tanpa cache) dan syarat 6
 dinilai lagi; bila kepalanya bukan lagi `head_sha`, PR tidak terbuka lagi, atau muncul perintah di sela
@@ -123,7 +127,7 @@ membedakan huruf besar-kecil):
 Satu pesan Telegram teks polos (repo, nomor dan tautan PR, sebab) lalu satu komentar PR, untuk: CI
 merah, merge gagal setelah coba ulang, ocabot menolak izin, berkas di luar allow-list, dan galat skrip
 bila PR sudah diketahui. Tidak diberitahukan karena normal: CI belum selesai, merge sedang diproses,
-tidak ada terjemahan baru, draft, fork, penulis lain.
+tidak ada teks baru maupun terjemahan yang berubah, draft, fork, penulis lain.
 
 - Galat API sebelum PR dikenali (mis. 503 menetap saat mencari PR) mengirim satu pesan Telegram berisi
   repo, nomor PR atau SHA masukan, dan sebab `galat`, lalu exit 1. Tanpa komentar PR dan tanpa pencegah

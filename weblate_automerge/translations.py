@@ -1,4 +1,4 @@
-"""Perbandingan katalog ``.po`` untuk mendeteksi terjemahan baru atau berubah."""
+"""Perbandingan katalog ``.po`` untuk mendeteksi berkas, teks, atau terjemahan baru."""
 
 from __future__ import annotations
 
@@ -60,33 +60,45 @@ def _active_entries(catalog: polib.POFile) -> dict[EntryKey, polib.POEntry]:
     return {(e.msgctxt, e.msgid, e.msgid_plural): e for e in catalog if not e.obsolete}
 
 
-def has_new_translation(base_text: str | None, head_text: str) -> bool:
-    """Tentukan apakah kepala memuat terjemahan baru atau berubah dari merge base.
+def has_new_content(base_text: str | None, head_text: str) -> bool:
+    """Tentukan apakah kepala memuat berkas, teks, atau terjemahan baru dari merge base.
 
-    Sebuah entri dihitung bila aktif (bukan ``#~``), tidak ``fuzzy``, ``msgstr``
-    di kepala terisi (minimal satu bentuk jamak tidak kosong), dan nilainya
-    berbeda dari entri berkunci sama di merge base (atau entri itu tidak ada
-    di sana). Header, lipatan baris, komentar, entri usang, entri ``fuzzy``, dan
-    terjemahan yang dikosongkan tidak dihitung.
+    Lolos bila salah satu terpenuhi:
+
+    1. berkas belum ada di merge base (``base_text`` adalah ``None``), terisi atau tidak;
+    2. ada entri aktif (bukan ``#~``, bukan header) yang kunci
+       ``(msgctxt, msgid, msgid_plural)``-nya belum ada di merge base, termasuk yang
+       ``msgstr``-nya kosong atau ``fuzzy``;
+    3. ada entri aktif, bukan ``fuzzy``, ``msgstr`` terisi (minimal satu bentuk jamak
+       tidak kosong), yang nilainya berbeda dari entri berkunci sama di merge base.
+
+    Tidak dihitung: perubahan header, lipatan baris, komentar atau lokasi, entri menjadi
+    usang atau terhapus, terjemahan yang dikosongkan, dan entri lama yang hanya menjadi
+    ``fuzzy``.
 
     Args:
         base_text: Isi ``.po`` di merge base; ``None`` bila berkas belum ada.
         head_text: Isi ``.po`` di kepala PR.
 
     Returns:
-        ``True`` bila ada minimal satu entri yang memenuhi syarat di atas.
+        ``True`` bila ada minimal satu hal yang memenuhi daftar di atas.
 
     Raises:
-        PoParseError: Bila salah satu teks tidak dapat diurai.
+        PoParseError: Bila salah satu teks tidak dapat diurai (juga untuk berkas baru).
     """
     base = _active_entries(_parse(base_text or ""))
-    for key, entry in _active_entries(_parse(head_text)).items():
-        if not entry.msgid or entry.fuzzy:
-            continue
-        head_value = _value(entry)
-        if not any(head_value):
+    head = _active_entries(_parse(head_text))
+    if base_text is None:
+        return True
+    for key, entry in head.items():
+        if not entry.msgid:
             continue
         base_entry = base.get(key)
-        if base_entry is None or _value(base_entry) != head_value:
+        if base_entry is None:
+            return True
+        if entry.fuzzy:
+            continue
+        head_value = _value(entry)
+        if any(head_value) and _value(base_entry) != head_value:
             return True
     return False

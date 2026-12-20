@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from weblate_automerge.translations import has_new_translation
+from weblate_automerge.translations import has_new_content
 
 PO_PATH = re.compile(r"^[^/]+/i18n/[^/]+\.po$")
 BASE_BRANCH = re.compile(r"^\d+\.0$")
@@ -253,7 +253,7 @@ def check_comments(
 
 
 def check_translations(source: Source, files: list[dict[str, Any]]) -> Decision:
-    """Nilai syarat 7: ada terjemahan baru atau berubah.
+    """Nilai syarat 7: ada berkas, teks sumber, atau terjemahan baru.
 
     Args:
         source: Sumber isi ``.po``.
@@ -270,9 +270,9 @@ def check_translations(source: Source, files: list[dict[str, Any]]) -> Decision:
         head_text = source.po_text(path, base=False)
         if head_text is None:
             continue
-        if has_new_translation(source.po_text(path, base=True), head_text):
+        if has_new_content(source.po_text(path, base=True), head_text):
             return Decision(True)
-    return _hold("syarat 7: tidak ada terjemahan baru atau berubah")
+    return _hold("syarat 7: tidak ada teks baru maupun terjemahan yang berubah")
 
 
 def evaluate(
